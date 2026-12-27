@@ -705,6 +705,20 @@ class TestTabviewIntegration(unittest.TestCase):
         v.search()
         return v
 
+    def test_search_chinese(self):
+        data = [["City"], ["北京"], ["上海"]]
+        v = curses.wrapper(self.type_search, data, "上海".encode("utf-8"))
+        self.assertEqual(v.search_str, "上海")
+        self.assertEqual((v.y + v.win_y, v.x + v.win_x), (1, 0))
+
+    def test_search_editing_chinese(self):
+        data = [["Name"], ["A北京"], ["A上海"]]
+        keys = [*"A北海".encode("utf-8"), curses.KEY_LEFT, curses.KEY_BACKSPACE]
+        keys.extend("上".encode("utf-8"))
+        v = curses.wrapper(self.type_search, data, keys)
+        self.assertEqual(v.search_str, "a上海")
+        self.assertEqual((v.y + v.win_y, v.x + v.win_x), (1, 0))
+
     def test_search_with_spaces(self):
         # Issue #114: typed spaces were dropped from the search box
         data = t.process_data(self.data(data_2[0]))
