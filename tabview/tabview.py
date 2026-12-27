@@ -14,11 +14,9 @@ import locale
 import math
 import os
 import re
-import string
 import sys
 import unicodedata
 from collections import Counter
-from curses.textpad import Textbox
 from importlib import resources
 from operator import itemgetter
 from subprocess import DEVNULL, CalledProcessError, run
@@ -382,42 +380,54 @@ class Viewer:
         TextBox(self.scr, data=display)()
         self.resize()
 
-    def _search_box_text(self):
-        """Return the search box text before and after the cursor.
-
-        Textbox.gather() can't be used while editing: it strips trailing
-        spaces and leaves the cursor at the end of the stripped text, so a
-        typed space was lost and the next character inserted before it.
-
-        """
-        win = self.textpad.win
-        y, x = win.getyx()
+    def _edit_search(self, win):
+        """Keep text on either side of the cursor, independent of cells."""
+        self.search_str = before = after = ""
         width = win.getmaxyx()[1]
-        line = "".join(
-            chr(win.inch(0, i) & curses.A_CHARTEXT) for i in range(width)
-        )
-        win.move(y, x)  # inch() moves the cursor
-        return line[:x], line[x:].rstrip()
+        win.keypad(True)
+        while True:
+            win.erase()
+            win.addstr(before)
+            cursor = win.getyx()
+            win.addstr(after)
+            win.move(*cursor)
+            win.refresh()
+            key = win.get_wch()
+            if key in ("\n", "\r", KEY_CTRL("g"), curses.KEY_ENTER):
+                return (before + after).lower().strip()
+            if key in (curses.KEY_LEFT, KEY_CTRL("b")):
+                before, after = before[:-1], before[-1:] + after
+            elif key in (curses.KEY_RIGHT, KEY_CTRL("f")):
+                before, after = before + after[:1], after[1:]
+            elif key in (curses.KEY_HOME, KEY_CTRL("a")):
+                before, after = "", before + after
+            elif key in (curses.KEY_END, KEY_CTRL("e")):
+                before, after = before + after, ""
+            elif key == KEY_CTRL("l"):
+                win.redrawwin()
+            elif key in ("\b", "\x7f", curses.KEY_BACKSPACE):
+                before = before[:-1]
+            elif key in (curses.KEY_DC, KEY_CTRL("d")):
+                after = after[1:]
+            elif key == KEY_CTRL("k"):
+                after = ""
+            elif key == KEY_CTRL("o"):
+                before = after = ""
+            elif isinstance(key, str) and key.isprintable():
+                # Leave room for the cursor at the end of the line.
+                if sum(map(char_width, before + key + after)) >= width:
+                    continue
+                before += key
+            else:
+                continue
 
-    def _search_validator(self, ch):
-        """Fix Enter and backspace for textbox, and search as you type.
-
-        Used as an aux function for the textpad.edit method, which calls it
-        before handling each key.
-
-        """
-        if ch == curses.ascii.NL:  # Enter
-            return curses.ascii.BEL
-        if ch in (curses.ascii.DEL, curses.KEY_BACKSPACE, curses.ascii.BS):
-            before, after = self._search_box_text()
-            self.search_str = (before[:-1] + after).lower()
-            return curses.ascii.BS
-        if 0 < ch < 256 and chr(ch) in string.printable:
-            before, after = self._search_box_text()
-            self.search_str = (before + chr(ch) + after).lower()
-            self.search_results(look_in_cur=True)
-            self.display()
-        return ch
+            query = (before + after).lower()
+            if query == self.search_str:
+                continue
+            self.search_str = query
+            if query:
+                self.search_results(look_in_cur=True)
+                self.display()
 
     def search(self):
         """Open search window, get input and set the search string."""
@@ -431,16 +441,16 @@ class Viewer:
         scr2.refresh()
         curses.curs_set(1)
         self._search_win_open = 3
-        self.textpad = Textbox(scr3, insert_mode=True)
-        self.search_str = self.textpad.edit(self._search_validator)
-        self.search_str = self.search_str.lower().strip()
         try:
-            curses.curs_set(0)
-        except curses.error:
-            pass
-        if self.search_str:
-            self.init_search = None
-        self._search_win_open = 0
+            self.search_str = self._edit_search(scr3)
+            if self.search_str:
+                self.init_search = None
+        finally:
+            self._search_win_open = 0
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
 
     def search_results(self, rev=False, look_in_cur=False):
         """Given self.search_str or self.init_search, find next result after
